@@ -50,7 +50,7 @@ import { LFMRealtimeProvider, DEFAULT_LFM_MODEL, DEFAULT_LOCAL_URL } from './con
 import { createLfmRuntime } from './voice/lfmRuntime.js';
 import { PhoneBridge, PHONE_ACTION_PROMPT, PHONE_ACTION_TOOL } from './device/phoneActions.js';
 import { isAuthorized, issueLocalCallbackKey, requestKey } from './shared/auth.js';
-import { callbackUrl, createAvatarSource, lanAddress } from './avatar/avatarSource.js';
+import { callbackReachable, callbackUrl, createAvatarSource, lanAddress } from './avatar/avatarSource.js';
 import { createStatusCollector } from './system/serverStatus.js';
 import { createAgentDetector } from './agents/detect.js';
 import { UtteranceJoiner } from './avatar/utteranceJoiner.js';
@@ -336,8 +336,10 @@ function pinCallback(engine, req) {
 function pinBackendUrl(engine, req) {
   if (!engine) return;
   const isOwner = (req.headers['x-api-key'] || req.query.api_key) === process.env.API_KEY;
-  delete engine.jarvis_backend_key;
+  // Another Jarvis server using this one as its avatar server, with this server's API_KEY: the
+  // avatar calls it back where and with the callback key it sent (that server's agents).
   if (isOwner && engine.jarvis_backend_url) return;
+  delete engine.jarvis_backend_key;
   if (isOwner) {
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
     const host = req.headers['x-forwarded-host'] || req.get('host') || `127.0.0.1:${port}`;
@@ -2620,11 +2622,12 @@ async function probeAvatarServer({ url, key }) {
 
 const avatarSourceView = () => {
   const s = avatarSource.get();
-  return {
+  const view = {
     computerName: process.env.JARVIS_SERVER_NAME || os.hostname().replace(/\.local$/, ''),
     mode: s.mode, url: s.url, hasKey: !!s.key, machine: false, cloudLinked: false,
     callbackUrl: s.mode === 'own' ? callbackUrl({ target: s.url, port, lan: lanAddress(), tunnelUrl: null, envUrl: process.env.JARVIS_BACKEND_URL }) : null,
   };
+  return { ...view, callbackReachable: s.mode === 'own' ? callbackReachable(s.url, view.callbackUrl) : null };
 };
 
 app.get('/api/avatar/source', async (req, res) => {

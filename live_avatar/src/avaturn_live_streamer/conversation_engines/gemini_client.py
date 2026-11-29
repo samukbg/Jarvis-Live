@@ -160,6 +160,8 @@ def reconnectable(error: BaseException) -> bool:
 
 # Gemini 3.8 Live: billed per minute of audio and keeps the conversation as text, ~1/6 of the cost
 # of gemini-2.5-flash-native-audio (which re-bills the whole audio context on every turn).
+# Asking the Jarvis backend before a session (agents, tools): an unreachable one fails in 1.5 s.
+_BACKEND_ASK_TIMEOUT = httpx.Timeout(3.0, connect=1.5)
 _DEFAULT_LIVE_MODEL = "models/gemini-3.8-live"
 # Every turn re-sends the context: past ~16k tokens the oldest turns slide out (down to ~8k).
 _CONTEXT_COMPRESSION = {"triggerTokens": 16000, "slidingWindow": {"targetTokens": 8000}}
@@ -330,7 +332,10 @@ class GeminiApiClient:
 
         # Only the agents installed on this server (the backend detects them); if it can't
         # be asked, offer the classic three.
-        installed = await self._fetch_installed_agents()
+        # Both questions at once, each giving up quickly on a backend it can't reach (a Jarvis
+        # server behind NAT using this GPU as its avatar server): the session must report ready
+        # within the event bus's 5 s, or it never starts.
+        installed, backend_tools = await asyncio.gather(self._fetch_installed_agents(), self._fetch_backend_tools())
         classic = ("delegate_to_agy", "delegate_to_claude", "delegate_to_hermes")
         declarations = [
             d for d in DELEGATION_TOOLS[0]["functionDeclarations"]
@@ -348,7 +353,7 @@ class GeminiApiClient:
         # (backend/device/phoneActions.js) and the ones newer backends list with a callback path
         # (show_business_dashboard → POST /api/business/show).
         self._backend_tool_paths = {}
-        for entry in await self._fetch_backend_tools() or []:
+        for entry in backend_tools or []:
             tool = entry["tool"]
             declarations = [*declarations, tool]
             if entry.get("prompt"):
@@ -493,7 +498,7 @@ class GeminiApiClient:
     async def _fetch_installed_agents(self) -> set[str] | None:
         """Ids of the agents Jarvis can drive on this server (GET /api/agents), None if unknown."""
         bases, headers = self._backend_targets()
-        async with httpx.AsyncClient(timeout=4.0) as client:
+        async with httpx.AsyncClient(timeout=_BACKEND_ASK_TIMEOUT) as client:
             for base in bases:
                 try:
                     res = await client.get(f"{base}/api/agents", headers=headers)
@@ -507,7 +512,7 @@ class GeminiApiClient:
         """The backend's tools for this session: phone_action ({tool, prompt}), then each of the
         `tools` newer backends list ({tool, prompt, path}). None when the backend is unreachable."""
         bases, headers = self._backend_targets()
-        async with httpx.AsyncClient(timeout=4.0) as client:
+        async with httpx.AsyncClient(timeout=_BACKEND_ASK_TIMEOUT) as client:
             for base in bases:
                 try:
                     res = await client.get(f"{base}/api/device/tool", headers=headers)

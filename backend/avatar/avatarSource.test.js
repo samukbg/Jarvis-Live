@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { callbackUrl, createAvatarSource, lanAddress, normalizeSource } from './avatarSource.js';
+import { callbackReachable, callbackUrl, createAvatarSource, lanAddress, normalizeSource } from './avatarSource.js';
 
 test('normalize: the default streamer, or your own server by URL (+ optional key)', () => {
   assert.deepEqual(normalizeSource({ mode: 'cloud', url: 'ignored' }), { mode: 'cloud', url: '', key: '' });
@@ -40,4 +40,12 @@ test('LAN address: a private IPv4 that is not loopback', () => {
   };
   assert.equal(lanAddress(ifaces), '192.168.1.42');
   assert.equal(lanAddress({}), null);
+});
+
+test('callbackReachable: an avatar server on the internet cannot call a private address back', () => {
+  assert.equal(callbackReachable('https://gpu.example.com', 'http://192.168.1.42:4000'), false);
+  assert.equal(callbackReachable('https://gpu.example.com', 'https://abc.trycloudflare.com'), true);
+  assert.equal(callbackReachable('http://192.168.1.20:7860', 'http://192.168.1.42:4000'), true, 'same network');
+  assert.equal(callbackReachable('http://127.0.0.1:7860', 'http://127.0.0.1:4000'), true);
+  assert.equal(callbackReachable('https://gpu.example.com', null), false);
 });

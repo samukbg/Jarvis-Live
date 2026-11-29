@@ -133,3 +133,21 @@ def test_session_declares_the_tool_and_answers_its_call(monkeypatch):
     assert "BUSINESS RULES" in setups[0]["systemInstruction"]["parts"][0]["text"]
     assert calls == [("/api/business/show", {"name": "VTO"})]
     assert responses[0]["functionResponses"] == [{"id": "c1", "name": "show_business_dashboard", "response": {"result": "VTO is steady."}}]
+
+
+def test_an_unreachable_backend_gives_up_fast_enough_for_the_session_to_start():
+    """A Jarvis server behind NAT using this GPU as its avatar server: its callback address can't be
+    reached. Asking it for agents and tools (together) must end well inside the event bus's 5 s
+    ready deadline, or the session dies right after WebRTC connects."""
+    import time
+    engine = _engine(("http://10.255.255.1:4100",))  # not routable: the connect never completes
+    start = time.monotonic()
+
+    async def both():
+        return await asyncio.gather(
+            gemini_client.GeminiApiClient._fetch_installed_agents(engine),
+            gemini_client.GeminiApiClient._fetch_backend_tools(engine),
+        )
+    assert asyncio.run(both()) == [None, None]
+    assert time.monotonic() - start < 3.0
+    assert gemini_client._BACKEND_ASK_TIMEOUT.connect <= 1.5

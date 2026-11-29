@@ -391,8 +391,7 @@ const Switcher: React.FC<{ list: BusinessOverview[]; value: string; onChange: (v
 const openBusinessSettings = () => {
   const s = useStore.getState();
   s.dismissOutcome();
-  s.setSettingsOpen(true);
-  setTimeout(() => document.getElementById('settings-businesses')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 450);
+  s.openSettings('businesses');
 };
 
 const Empty: React.FC = () => (

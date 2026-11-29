@@ -48,3 +48,14 @@ export function callbackUrl({ target, port, lan, tunnelUrl, envUrl }) {
   if (PRIVATE.test(host)) return direct || tunnelUrl || null;
   return tunnelUrl || direct;
 }
+
+/**
+ * Can an avatar on `target` call `callback` back? Not when the avatar server is on the internet
+ * and this computer only has a private address (no tunnel, no JARVIS_BACKEND_URL): the avatar
+ * still talks, but can't run this computer's agents.
+ */
+export function callbackReachable(target, callback) {
+  if (!callback) return false;
+  const t = hostOf(target);
+  return PRIVATE.test(t) || !PRIVATE.test(hostOf(callback));
+}
