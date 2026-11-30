@@ -67,6 +67,8 @@ class GeminiEngineOptions(BaseModel):
     jarvis_backend_url: str | None = None
     # Set when the Jarvis backend runs on another machine: the key the avatar calls it back with.
     jarvis_backend_key: str | None = None
+    # The user's language ("pt", "fr-FR"), sent by the apps: the Live session's language rule.
+    language: str | None = None
 
 
 class AgentEngineOptions(BaseModel):
@@ -180,6 +182,7 @@ async def build_gemini(
         enable_voice_conversion=options.enable_voice_conversion,
         jarvis_backend_url=options.jarvis_backend_url,
         jarvis_backend_key=options.jarvis_backend_key,
+        language=options.language,
     )
     return cfg, GeminiApiClient(cfg, stream_id=stream_id).run
 

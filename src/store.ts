@@ -928,7 +928,15 @@ export const useStore = create<AppState>((set, get) => {
   isTtsLoading: false,
   setTtsLoading: (loading) => set({ isTtsLoading: loading }),
   avatarMode: false,
-  setAvatarMode: (mode) => set({ avatarMode: mode }),
+  setAvatarMode: (mode) => {
+    // Switching starts with the mic off: the orb's capture stops, and the avatar only hears you
+    // once you turn the mic on.
+    if (get().voiceState.isListening && mode !== get().avatarMode) {
+      if (!get().avatarMode) get().toggleMic();
+      set((state) => ({ voiceState: { ...state.voiceState, isListening: false } }));
+    }
+    set({ avatarMode: mode });
+  },
   onAvatarAudio: null,
   setOnAvatarAudio: (fn) => set({ onAvatarAudio: fn }),
   onAvatarFrame: null,
@@ -1048,6 +1056,8 @@ export const useStore = create<AppState>((set, get) => {
     toggleMic: () => {
       const nextState = !get().voiceState.isListening;
       set((state) => ({ voiceState: { ...state.voiceState, isListening: nextState, transcript: '' } }));
+      // The live avatar hears you through its own WebRTC mic, on while the mic is (TalkingAvatar).
+      if (get().avatarMode) return;
       if (nextState) startAudioCapture();
       else stopAudioCapture();
       if (ws && ws.readyState === WebSocket.OPEN) {

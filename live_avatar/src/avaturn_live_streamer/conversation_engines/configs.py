@@ -39,7 +39,7 @@ class CartesiaConversationEngineConfig(BaseModel):
 class GeminiConversationEngineConfig(BaseModel):
     type: Literal["gemini"] = "gemini"
     api_key: str
-    model: str = "models/gemini-2.5-flash-native-audio-latest"
+    model: str = "models/gemini-3.8-live"
     prompt: str = ""
     voice: str = "Kore"
     avatar_id: str = "maria"
@@ -47,6 +47,9 @@ class GeminiConversationEngineConfig(BaseModel):
     jarvis_backend_url: str | None = None
     # Set when the Jarvis backend runs on another machine: the key the avatar calls it back with.
     jarvis_backend_key: str | None = None
+    # The user's language (BCP-47, "fr-FR" / "pt"): Gemini assumes it when the audio is unclear
+    # instead of guessing a language from street noise. None: detect freely.
+    language: str | None = None
 
     model_config = ConfigDict(title="GeminiCEConfig", extra="ignore")
 

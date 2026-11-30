@@ -124,6 +124,29 @@ BASE_DELEGATION_RULES = (
     "and answer yourself, right away. Do not delegate them."
 )
 
+_LANGUAGE_NAMES = {
+    "en": "English", "pt": "Portuguese", "es": "Spanish", "fr": "French", "it": "Italian",
+    "de": "German", "nl": "Dutch", "ja": "Japanese", "zh": "Chinese", "ko": "Korean",
+    "ar": "Arabic", "ru": "Russian", "hi": "Hindi", "tr": "Turkish", "pl": "Polish",
+}
+
+
+def _language_rule(language: str | None) -> str:
+    """Anchors Gemini on the user's language: on noisy audio it otherwise picks one at random
+    (heard as Sinhala or Hindi from a French speaker on the street) and answers in it."""
+    code = (language or "").strip().replace("_", "-").split("-")[0].lower()
+    name = _LANGUAGE_NAMES.get(code)
+    if not name:
+        return ""
+    return (
+        f"[LANGUAGE]\nThe user speaks {name}. Always interpret what they say as {name} and always answer in {name}, "
+        f"including when the audio is noisy, short or unclear (they may be outside, on mobile data, with earphones). "
+        f"Only switch language if the user clearly speaks a whole sentence in another language or asks you to. "
+        f"If you could not understand what they said, do not guess: briefly ask them to repeat, in {name}."
+    )
+
+
+
 # Gemini Live drops sessions now and then (1011 "Internal error occurred", network 1006,
 # or a planned close after goAway). The avatar session survives: reconnect with the
 # session-resumption handle (same conversation), a few times per avatar session.
@@ -163,6 +186,18 @@ def reconnectable(error: BaseException) -> bool:
 # Asking the Jarvis backend before a session (agents, tools): an unreachable one fails in 1.5 s.
 _BACKEND_ASK_TIMEOUT = httpx.Timeout(3.0, connect=1.5)
 _DEFAULT_LIVE_MODEL = "models/gemini-3.8-live"
+# Models a client may still ask for that no longer work: gemini-3.1-flash-live-preview stopped
+# answering audio on 2026-10-01 (1011); gemini-2.5-flash-native-audio-latest (the apps' default)
+# drops the session with 1011 whenever it calls a tool with arguments while Google Search is on
+# (show_card, calendar, phone actions, delegations: the user hears nothing back).
+_BROKEN_LIVE_MODELS = ("gemini-2.0-flash-exp", "gemini-3.1-flash-live-preview", "gemini-2.5-flash-native-audio-latest")
+
+
+def live_model_name(server_model: str | None, requested: str | None) -> str:
+    """The Live model to open: GEMINI_LIVE_MODEL on the server wins (a broken model is swapped
+    without rebuilding the apps), then the client's choice unless it is a broken one."""
+    name = server_model or (requested if requested and not any(b in requested for b in _BROKEN_LIVE_MODELS) else None) or _DEFAULT_LIVE_MODEL
+    return name if name.startswith("models/") else f"models/{name}"
 # Every turn re-sends the context: past ~16k tokens the oldest turns slide out (down to ~8k).
 _CONTEXT_COMPRESSION = {"triggerTokens": 16000, "slidingWindow": {"targetTokens": 8000}}
 _JARVIS_API_KEY = os.environ.get("API_KEY", "")
@@ -321,14 +356,7 @@ class GeminiApiClient:
             api_key = os.environ.get("GEMINI_API_KEY", os.environ.get("GOOGLE_API_KEY", ""))
         url = f"{_GEMINI_LIVE_URL}?key={api_key}"
         
-        # GEMINI_LIVE_MODEL on the server wins, so a broken model can be swapped without
-        # rebuilding the apps. gemini-3.1-flash-live-preview stopped answering audio input
-        # on 2026-10-01 (1011 "Internal error encountered"); old clients still ask for it.
-        model_name = os.environ.get("GEMINI_LIVE_MODEL") or self._config.model or _DEFAULT_LIVE_MODEL
-        if any(old in model_name for old in ("gemini-2.0-flash-exp", "gemini-3.1-flash-live-preview")):
-            model_name = _DEFAULT_LIVE_MODEL
-        if not model_name.startswith("models/"):
-            model_name = f"models/{model_name}"
+        model_name = live_model_name(os.environ.get("GEMINI_LIVE_MODEL"), self._config.model)
 
         # Only the agents installed on this server (the backend detects them); if it can't
         # be asked, offer the classic three.
@@ -348,6 +376,9 @@ class GeminiApiClient:
             full_system_instruction = f"{custom_prompt}\n\n{rules}"
         else:
             full_system_instruction = rules
+        language_rule = _language_rule(getattr(self._config, "language", None))
+        if language_rule:
+            full_system_instruction = f"{full_system_instruction}\n\n{language_rule}"
 
         # Backend tools are defined once, in the backend (GET /api/device/tool): phone_action
         # (backend/device/phoneActions.js) and the ones newer backends list with a callback path
@@ -388,6 +419,7 @@ class GeminiApiClient:
         _LOGGER.info(
             "Connecting to Gemini Live API",
             model=model_name,
+            language=getattr(self._config, "language", None),
             stream_id=self.stream_id,
             voice=chosen_voice,
             avatar=self._voice_converter.avatar_id,

@@ -25,7 +25,9 @@ export const BUSINESS_PROMPT =
   '"Give me an overview of my projects", "How is <name> doing?"), call `show_business_dashboard` (with `name` ' +
   'for one of them) instead of searching the web or delegating. It opens the dashboard on screen and returns an ' +
   'overview: tell the user the main points in two or three short sentences, in their language. Do not read every ' +
-  'number out loud.';
+  'number out loud. Only call it when they clearly ask about their businesses or projects: never for a greeting, small ' +
+  'talk, a question about you (\"Can you hear me?\", \"Are you there?\") or anything you did not hear clearly — ' +
+  'answer those yourself, or ask them to repeat.';
 
 /** The businesses one ready source contributes: its per-business overviews, else its own. */
 function businessesOf(source) {

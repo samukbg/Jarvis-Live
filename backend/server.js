@@ -52,6 +52,7 @@ import { PhoneBridge, PHONE_ACTION_PROMPT, PHONE_ACTION_TOOL } from './device/ph
 import { isAuthorized, issueLocalCallbackKey, requestKey } from './shared/auth.js';
 import { callbackReachable, callbackUrl, createAvatarSource, lanAddress } from './avatar/avatarSource.js';
 import { withoutEchoedInput } from './avatar/streamerErrors.js';
+import { withSessionLanguage } from './avatar/sessionLanguage.js';
 import { createStatusCollector } from './system/serverStatus.js';
 import { createAgentDetector } from './agents/detect.js';
 import { UtteranceJoiner } from './avatar/utteranceJoiner.js';
@@ -421,7 +422,7 @@ app.post(['/offer', '/api/avatar/offer', '/api/avatar/offer/'], async (req, res)
     if (payload.engine && (!payload.engine.api_key || payload.engine.api_key === 'SERVER_MANAGED')) {
       payload.engine.api_key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
     }
-    if (payload.engine) payload.engine = { ...payload.engine };
+    if (payload.engine) payload.engine = withSessionLanguage({ ...payload.engine }, userLanguages());
     pinCallback(payload.engine, req);
     const avatar = await useAvailableAvatar(payload, req);
     const response = await fetchFromStreamer('/offer', {
@@ -445,7 +446,7 @@ app.post('/api/avatar/watch/start', async (req, res) => {
   try {
     const body = { ...(req.body ?? {}) };
     if (body.engine) {
-      body.engine = { ...body.engine };
+      body.engine = withSessionLanguage({ ...body.engine }, userLanguages());
       pinCallback(body.engine, req);
     }
     await useAvailableAvatar(body, req);
@@ -1023,6 +1024,8 @@ let activeModel = 'gemini';
 let activeLanguage = 'en';
 // The languages the user speaks, as the last app said (device_hello / set_voice_languages).
 let voiceLanguages = [];
+// Those of the device talking to Jarvis (else the last one that said).
+const userLanguages = () => voiceLanguages;
 // When a device last sent what followed "Hey Jarvis" (wake_text): mic_toggle skips its greeting.
 let lastWakeTextAt = 0;
 let selectedModels = { hermes: 'nvidia/nemotron-3-super-120b-a12b:free', gemini: 'gemini-3.8-flash', claude: 'sonnet' };
@@ -1787,7 +1790,7 @@ const liveVoiceOptions = {
   },
   // The languages the user speaks (the apps send them): a hint, so a short or noisy utterance
   // isn't heard as another language.
-  languages: () => voiceLanguages,
+  languages: userLanguages,
   speak: speak
 };
 const geminiLiveProvider = new GeminiLiveProvider({ ...liveVoiceOptions, createClient: createGeminiClient });

@@ -91,6 +91,10 @@ function createSilentAudioTrack(): MediaStreamTrack {
   return dest.stream.getAudioTracks()[0];
 }
 
+/** The language the avatar expects: Settings → Language, else the browser's ('en' is the setting's default). */
+const avatarLanguage = (appLanguage: string | undefined) =>
+  appLanguage && appLanguage !== 'en' ? appLanguage : String(navigator.language || 'en').split('-')[0].toLowerCase();
+
 export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({ onClick }) => {
   const { 
     avatarId, setAvatarId, 
@@ -117,7 +121,8 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({ onClick }) => {
   // Only the avatars the connected server has (others would render as a fallback avatar).
   const [avatarsList, setAvatarsList] = useState<string[]>(() => [useStore.getState().avatarId || DEFAULT_AVATAR]);
   const [backgroundsList, setBackgroundsList] = useState<string[]>(DEFAULT_BACKGROUNDS);
-  const [isMuted, setIsMuted] = useState(false);
+  // The avatar hears you only while the mic is on (the mic button, or a click on the avatar).
+  const isMuted = !voiceState.isListening;
   const [showPromptModal, setShowPromptModal] = useState(false);
   const [showAvatarMenu, setShowAvatarMenu] = useState(false);
   const [showCreateAvatarModal, setShowCreateAvatarModal] = useState(false);
@@ -358,6 +363,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({ onClick }) => {
         });
         localStreamRef.current = stream;
         audioTrack = stream.getAudioTracks()[0];
+        audioTrack.enabled = useStore.getState().voiceState.isListening;
       } catch (err: any) {
         console.warn('[LiveAvatar] Mic access note:', err.message);
         audioTrack = createSilentAudioTrack();
@@ -431,12 +437,14 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({ onClick }) => {
       const engineConfig = {
         type: 'gemini',
         api_key: 'SERVER_MANAGED',
-        model: 'models/gemini-2.5-flash-native-audio-latest',
+        model: 'models/gemini-3.8-live',
         voice: engineVoice,
         prompt: customPrompt || avatarPrompt || PROMPT_PRESETS[0].prompt,
         avatar_id: avatarId || DEFAULT_AVATAR,
         enable_voice_conversion: true,
         jarvis_backend_url: currentJarvisBackend,
+        // Gemini otherwise guesses the language from the audio (Portuguese heard as Romanian).
+        language: avatarLanguage(useStore.getState().appLanguage),
       };
 
       const payload = {
@@ -498,16 +506,11 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({ onClick }) => {
     };
   }, [avatarId, avatarBackgroundId]);
 
-  // Toggle Microphone Mute
-  const toggleMute = () => {
-    if (localStreamRef.current) {
-      const track = localStreamRef.current.getAudioTracks()[0];
-      if (track) {
-        track.enabled = !track.enabled;
-        setIsMuted(!track.enabled);
-      }
-    }
-  };
+  // The WebRTC mic follows the mic button.
+  useEffect(() => {
+    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = voiceState.isListening; });
+  }, [voiceState.isListening]);
+  const toggleMute = () => useStore.getState().toggleMic();
 
   const handleApplyPrompt = () => {
     setAvatarPrompt(customPrompt);
