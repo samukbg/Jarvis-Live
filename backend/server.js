@@ -51,6 +51,7 @@ import { createLfmRuntime } from './voice/lfmRuntime.js';
 import { PhoneBridge, PHONE_ACTION_PROMPT, PHONE_ACTION_TOOL } from './device/phoneActions.js';
 import { isAuthorized, issueLocalCallbackKey, requestKey } from './shared/auth.js';
 import { callbackReachable, callbackUrl, createAvatarSource, lanAddress } from './avatar/avatarSource.js';
+import { withoutEchoedInput } from './avatar/streamerErrors.js';
 import { createStatusCollector } from './system/serverStatus.js';
 import { createAgentDetector } from './agents/detect.js';
 import { UtteranceJoiner } from './avatar/utteranceJoiner.js';
@@ -411,7 +412,7 @@ async function useAvailableAvatar(body, req) {
 /** A streamer reply as JSON, even when it answered plain text ("Internal Server Error"). */
 async function streamerJson(response) {
   const text = await response.text();
-  try { return JSON.parse(text); } catch { return { error: text.slice(0, 500) || `HTTP ${response.status}` }; }
+  try { return withoutEchoedInput(JSON.parse(text)); } catch { return { error: text.slice(0, 500) || `HTTP ${response.status}` }; }
 }
 
 app.post(['/offer', '/api/avatar/offer', '/api/avatar/offer/'], async (req, res) => {

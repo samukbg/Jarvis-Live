@@ -36,6 +36,7 @@ import uuid
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
@@ -305,6 +306,13 @@ def _make_app(
     cors = [o.strip() for o in os.environ.get("STREAMER_CORS_ORIGINS", "").split(",") if o.strip()]
     if cors:
         app.add_middleware(CORSMiddleware, allow_origins=cors, allow_methods=["*"], allow_headers=["*"])
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_request: Request, exc: RequestValidationError):
+        # FastAPI's default reply echoes the request body back ("input"), and an /offer body carries
+        # the Gemini key its backend filled in: say what's wrong, never what was sent.
+        detail = [{"loc": e.get("loc"), "msg": e.get("msg"), "type": e.get("type")} for e in exc.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     @app.middleware("http")
     async def _only_its_backend(request: Request, call_next):
