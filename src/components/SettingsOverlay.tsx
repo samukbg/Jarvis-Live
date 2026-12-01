@@ -8,6 +8,7 @@ import { Section } from './SettingsSection';
 import { AvatarServerSection, VoiceSection } from './ComputerSettings';
 import { BusinessSettings } from './BusinessSettings';
 import { CalendarSettings } from './CalendarSettings';
+import { HealthSettings } from './HealthSettings';
 import { WakeSettings } from './WakeSettings';
 
 /** Settings, by what the user comes for. Deep links (openSettings('calendar')…) land on their tab. */
@@ -18,9 +19,9 @@ const TABS: { id: TabId; label: string; icon: LucideIcon; blurb: string }[] = [
   { id: 'voice', label: 'Voice', icon: AudioLines, blurb: "Jarvis's live voice and the voice it speaks with." },
   { id: 'avatar', label: 'Live avatar', icon: UserRound, blurb: 'Who appears in Avatar mode, and the GPU server that renders it.' },
   { id: 'apps', label: 'Business & calendar', icon: Briefcase, blurb: 'Your businesses dashboard and your calendars.' },
-  { id: 'more', label: 'Integrations', icon: Puzzle, blurb: "Feeds, wallet, a local TTS server and the agents' models." },
+  { id: 'more', label: 'Integrations', icon: Puzzle, blurb: "Feeds, wallet, biometrics, a local TTS server and the agents' models." },
 ];
-const SECTION_TAB: Record<string, TabId> = { server: 'server', handsfree: 'general', avatar: 'avatar', calendar: 'apps', businesses: 'apps', voice: 'voice' };
+const SECTION_TAB: Record<string, TabId> = { server: 'server', handsfree: 'general', avatar: 'avatar', calendar: 'apps', businesses: 'apps', voice: 'voice', wallet: 'more', health: 'more' };
 const TAB_KEY = 'jarvis.settingsTab';
 const savedTab = (): TabId => {
   try {
@@ -284,14 +285,16 @@ export const SettingsOverlay: React.FC = () => {
               <input type="text" value={localTts} onChange={e => setLocalTts(e.target.value)} placeholder="Kokoro TTS endpoint" className={input} />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="t-subhead" style={{ color: palette.textSecondary }}>Crypto wallet address</span>
-              <input type="text" value={localWallet} onChange={e => setLocalWallet(e.target.value)} placeholder="0x…" className={input} />
+              <span className="t-subhead" style={{ color: palette.textSecondary }}>Crypto wallet addresses <span style={{ color: palette.textTertiary }}>· any chain, comma-separated</span></span>
+              <input type="text" value={localWallet} onChange={e => setLocalWallet(e.target.value)} placeholder="0x… (Ethereum, Base, BNB…), a Solana, Bitcoin or Tron address" className={input} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+              <span className="t-footnote" style={{ color: palette.textTertiary }}>Public addresses only, read-only: Ethereum, Base, Polygon, Arbitrum, Optimism, BNB Chain, Avalanche, Solana, Bitcoin and Tron. Jarvis never asks for keys.</span>
             </label>
             <label className="flex flex-col gap-1.5">
               <span className="t-subhead" style={{ color: palette.textSecondary }}>News RSS feeds <span style={{ color: palette.textTertiary }}>· comma-separated</span></span>
               <input type="text" value={localNews} onChange={e => setLocalNews(e.target.value)} placeholder="https://…/rss.xml, …" className={input} />
             </label>
           </Section>
+          <HealthSettings />
           {installedAgents.some(a => (availableModels?.[a.id] || []).length) && (
             <Section title="Agents' default models">
               {installedAgents.map(a => renderModelSelector(a.id, a.id === 'gemini' ? 'Antigravity' : a.name))}

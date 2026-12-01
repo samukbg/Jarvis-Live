@@ -49,12 +49,29 @@ export interface Telemetry {
   ram: number;
 }
 
+export interface WalletHolding {
+  symbol: string;
+  name?: string;
+  balance: number;
+  valueUSD?: number;
+  change24h?: number;
+  network?: string;
+  icon?: string;
+}
+
+/** The wallet panel: the portfolio across every address and chain (Settings → Integrations). */
 export interface CryptoData {
   address: string;
+  /** Every address read (servers before 1.1.7 send only `address`). */
+  addresses?: string[];
+  totalUsd: string;
+  change24hPercent?: number;
+  networks?: { id: string; name: string; totalUSD: number; nativeToken: string }[];
+  holdings?: WalletHolding[];
+  /** Older servers (Base only): the ETH balance and its 24h change. */
   balanceBase: string;
   ethPrice: string;
   ethChange: string;
-  totalUsd: string;
 }
 
 export interface HealthData {
@@ -67,6 +84,9 @@ export interface HealthData {
   steps?: number;
   calories?: number;
   synced_at?: string;
+  /** 'Apple Health' / 'Health Connect' (the phone app) or 'File'. */
+  source?: string;
+  device?: string;
 }
 
 export interface SpotifyState {
@@ -1100,13 +1120,27 @@ export const useStore = create<AppState>((set, get) => {
     },
     quickAction: async (name: string) => {
       if (name === 'wipe-terminal') { get().clearLogs(); return; }
-      if (name === 'download-logs') {
-        window.open(`${BACKEND_HTTP}/api/action/download-logs?api_key=${encodeURIComponent(API_KEY)}`, '_blank');
-        return;
-      }
+      const fail = (msg: string) => get().addNotification({ label: 'QUICK ACTION', msg, kind: 'warn' });
       try {
-        await fetch(`${BACKEND_HTTP}/api/action/${name}?api_key=${encodeURIComponent(API_KEY)}`, { method: 'POST' });
-      } catch(e) {}
+        const res = await fetch(`${BACKEND_HTTP}/api/action/${name}`, { method: 'POST', headers: { 'x-api-key': API_KEY } });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          fail(body.error || `${name} failed (${res.status})`);
+          return;
+        }
+        // The log arrives as a file: save it (the desktop app asks where).
+        if (name === 'download-logs') {
+          const file = /filename="?([^";]+)"?/i.exec(res.headers.get('content-disposition') || '')?.[1] || 'jarvis-server.log';
+          const url = URL.createObjectURL(await res.blob());
+          const a = Object.assign(document.createElement('a'), { href: url, download: file });
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }
+      } catch {
+        fail('Jarvis Server is not reachable.');
+      }
     },
     activeAgentConnections: [],
     agentOutcome: null,

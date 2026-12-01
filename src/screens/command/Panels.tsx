@@ -2,12 +2,13 @@
 // FeedPanel, QuickActions, WorldClocks) — same content and motion, laid out for a desktop.
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  AlertCircle, AlertTriangle, Bell, Bot, Brush, CheckCircle2, Cpu, DatabaseZap, Download, ExternalLink, GitPullRequest,
-  Heart, Info, MessageSquareText, Music, Newspaper, Pause, Play, RotateCw, SkipBack, SkipForward, TrendingDown, TrendingUp,
+  AlertCircle, AlertTriangle, Bell, Bot, Brush, CheckCircle2, Cpu, DatabaseZap, Download, ExternalLink,
+  Heart, Info, MessageSquareText, Music, Newspaper, Pause, Play, SkipBack, SkipForward, TrendingDown, TrendingUp,
   Volume2, Wallet, Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useStore, API_KEY, type Agent } from '../../store';
+import { walletView } from '../../server/walletView';
 import { Meter, Pressable, SectionHeader, SegmentedControl, StatusDot, alpha, palette, spring } from '../../ui';
 import { agentMeta, agentStatus, classifyLog, type LogEntry } from '../../shell/status';
 
@@ -164,6 +165,7 @@ function Gauge({ label, value, warnAt, warnColor }: { label: string; value: numb
 }
 
 function SystemPanel() {
+  const openSettings = useStore((s) => s.openSettings);
   const telemetry = useStore((s) => s.telemetry);
   const crypto = useStore((s) => s.crypto);
   const spotify = useStore((s) => s.spotify);
@@ -171,7 +173,9 @@ function SystemPanel() {
   const health = useStore((s) => s.health);
   const activeServerUrl = useStore((s) => s.activeServerUrl);
   const [volume, setVolume] = useState(80);
-  const change = Number(crypto?.ethChange ?? 0);
+  const cryptoWallet = useStore((s) => s.cryptoWallet);
+  const wallet = crypto ? walletView(crypto) : null;
+  const change = wallet?.change ?? 0;
   const playing = spotify.state === 'playing';
   useEffect(() => {
     if (!activeServerUrl) return;
@@ -190,20 +194,27 @@ function SystemPanel() {
       </div>
 
       <div className="surface relative overflow-hidden p-4" style={{ background: `linear-gradient(160deg, ${alpha(palette.success, 22)}, ${palette.surface} 55%)`, borderColor: alpha(palette.success, 40) }}>
-        <CardTitle icon={Wallet} title="Base wallet" color={palette.success} />
-        {crypto ? (
+        <CardTitle icon={Wallet} title="Crypto wallet" color={palette.success} />
+        {wallet ? (
           <>
-            <div className="t-display tabular">{crypto.balanceBase} <span className="t-title2" style={{ color: palette.textSecondary }}>ETH</span></div>
-            <div className="my-2 flex items-center justify-between">
-              <span className="t-callout tabular" style={{ color: palette.textSecondary }}>${Number(crypto.totalUsd).toLocaleString()}</span>
-              <span className="flex items-center gap-1 rounded-full px-2 py-0.5 t-subhead tabular"
+            <div className="t-display tabular">{wallet.total}</div>
+            <div className="my-2 flex items-center justify-between gap-2">
+              <span className="t-footnote truncate" style={{ color: palette.textSecondary }}>{wallet.networks.length ? wallet.networks.join(' · ') : 'No holdings yet'}</span>
+              <span className="flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 t-subhead tabular"
                 style={{ background: alpha(change >= 0 ? palette.success : palette.listening, 34), color: change >= 0 ? palette.success : palette.listening }}>
-                {change >= 0 ? <TrendingUp size={14} /> : <TrendingDown size={14} />}{change >= 0 ? '+' : ''}{crypto.ethChange}% 24h
+                {change >= 0 ? <TrendingUp size={14} /> : <TrendingDown size={14} />}{wallet.changeLabel}
               </span>
             </div>
-            <div className="truncate t-caption" style={{ color: palette.textTertiary }}>{crypto.address}</div>
+            {wallet.holdings.map((h) => (
+              <div key={h.key} className="flex items-center gap-2 py-0.5 t-callout tabular">
+                <span className="min-w-0 flex-1 truncate">{h.label}</span>
+                <span style={{ color: palette.textSecondary }}>{h.balance}</span>
+                {h.value && <span className="min-w-[72px] text-right">{h.value}</span>}
+              </div>
+            ))}
+            <div className="mt-2 truncate t-caption" style={{ color: palette.textTertiary }}>{wallet.addressLabel}</div>
           </>
-        ) : <div className="t-callout" style={{ color: palette.textTertiary }}>Syncing Base chain data…</div>}
+        ) : <div className="t-callout" style={{ color: palette.textTertiary }}>{cryptoWallet.trim() ? 'Reading your wallet…' : 'Add public addresses on any chain (Ethereum, Base, Solana, Bitcoin…) in Settings → Integrations to see their balance here.'}</div>}
       </div>
 
       <div className="surface p-4">
@@ -228,20 +239,25 @@ function SystemPanel() {
 
       <div className="surface p-4">
         <CardTitle icon={Heart} title="Biometrics" color={palette.listening}
-          right={health.connected && <span className="t-caption" style={{ color: palette.success }}>Synced {health.synced_at ? new Date(health.synced_at).toLocaleDateString() : ''}</span>} />
+          right={health.connected && <span className="t-caption" style={{ color: palette.success }}>Synced {health.synced_at ? new Date(health.synced_at).toLocaleDateString() : ''}{health.source && health.source !== 'File' ? ` · ${health.source}` : ''}</span>} />
         {health.connected ? (
           <div className="grid grid-cols-3 gap-3">
             {[
-              ['Recovery', `${health.recovery}%`], ['Sleep', `${health.sleep} h`], ['HRV', `${health.hrv} ms`],
-              ['Resting HR', `${health.rhr} bpm`], ['Strain', `${health.strain}`], ['Steps', `${health.steps?.toLocaleString()}`],
-            ].map(([label, value]) => (
+              ['Recovery', health.recovery, '%'], ['Sleep', health.sleep, ' h'], ['HRV', health.hrv, ' ms'],
+              ['Resting HR', health.rhr, ' bpm'], ['Strain', health.strain, ''], ['Steps', health.steps, ''],
+            ].map(([label, v, unit]) => [label, v === undefined || v === null ? '—' : `${typeof v === 'number' ? v.toLocaleString() : v}${unit}`]).map(([label, value]) => (
               <div key={label}>
                 <div className="t-headline tabular">{value}</div>
                 <div className="t-caption" style={{ color: palette.textTertiary }}>{label}</div>
               </div>
             ))}
           </div>
-        ) : <div className="t-footnote" style={{ color: palette.textTertiary }}>Export Apple Health with a Shortcut to health_export.json to see recovery, sleep and HRV here.</div>}
+        ) : (
+          <div className="flex flex-col items-start gap-2">
+            <div className="t-footnote" style={{ color: palette.textTertiary }}>Turn on Biometrics in the Jarvis Live phone app to sync Apple Health or Health Connect (and your watch) here, or import a .json export.</div>
+            <Pressable onClick={() => openSettings('health')} className="rounded-full px-3 py-1.5 t-subhead" style={{ background: palette.surfaceRaised }}>Set up</Pressable>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -346,10 +362,8 @@ export function InfoTabs() {
 
 // ── Quick actions & clocks ───────────────────────────────────────────────────
 const ACTIONS = [
-  { key: 'flush-cache', label: 'Flush cache', desc: 'Purge model cache', icon: DatabaseZap, color: palette.accent },
-  { key: 'reboot-nodes', label: 'Reboot nodes', desc: 'Restart services', icon: RotateCw, color: palette.warning },
-  { key: 'sync-repo', label: 'Sync repo', desc: 'Pull latest code', icon: GitPullRequest, color: palette.success },
-  { key: 'download-logs', label: 'Download logs', desc: 'Export backend.log', icon: Download, color: palette.gemini },
+  { key: 'flush-cache', label: 'Flush cache', desc: 'Clear caches, free models', icon: DatabaseZap, color: palette.accent },
+  { key: 'download-logs', label: 'Download logs', desc: 'Save the server log', icon: Download, color: palette.gemini },
   { key: 'wipe-terminal', label: 'Wipe logs', desc: 'Clear activity', icon: Brush, color: palette.violet },
 ];
 
@@ -358,7 +372,7 @@ export function QuickActions() {
   return (
     <section>
       <SectionHeader title="Quick actions" icon={Zap} />
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
         {ACTIONS.map((a, i) => {
           const Icon = a.icon;
           return (

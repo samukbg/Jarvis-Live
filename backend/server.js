@@ -33,11 +33,15 @@ import { WorkerRegistry } from './hermes/WorkerRegistry.js';
 import { CapabilityRegistry } from './hermes/CapabilityRegistry.js';
 import { ConversationRuntime } from './conversation/ConversationRuntime.js';
 import { registerCardRoutes } from './cards/index.js';
+import { clearCached } from './cards/util.js';
+import { loadPortfolio, parseWalletAddresses, walletPanel } from './cards/wallet.js';
+import { flushCaches, resolveLogFile } from './system/quickActions.js';
 import { SHOW_CARD_TOOL, SHOW_CARD_PROMPT, cardText } from './cards/showCard.js';
 import { detectSpecialContent } from './cards/detect.generated.js';
 import { stripWakeWord, wakeReply } from './conversation/wakeWord.js';
 import { createBusinessService } from './business/service.js';
 import { registerBusinessRoutes } from './business/routes.js';
+import { createHealthStore, registerHealthRoutes } from './health/health.js';
 import { createCalendarService } from './calendar/service.js';
 import { registerCalendarRoutes } from './calendar/routes.js';
 import { CALENDAR_TOOLS, CALENDAR_TOOL_PATHS } from './calendar/card.js';
@@ -945,7 +949,7 @@ app.post('/api/avatar/speak', async (req, res) => {
 const rssParser = new RSSParser();
 // JARVIS_DATA_DIR: the packaged Jarvis Server keeps them out of its (replaceable) install folder.
 const DATA_DIR = process.env.JARVIS_DATA_DIR || path.resolve('..');
-const HEALTH_FILE = path.join(DATA_DIR, 'health_export.json');
+const healthStore = createHealthStore({ dir: DATA_DIR });
 const MEMORY_FILE = path.join(DATA_DIR, 'memory.json');
 const conversationMemory = new ConversationMemory(MEMORY_FILE, 100);
 
@@ -953,7 +957,8 @@ function writeMemoryTurn(role, text) {
   conversationMemory.writeTurn(role, text);
 }
 
-// Your Base wallet address for the wallet card (optional; Settings → Integrations, or CRYPTO_WALLET).
+// Your public wallet addresses for the wallet panel, any chain, comma-separated (optional;
+// Settings → Integrations, or CRYPTO_WALLET).
 let CRYPTO_WALLET = process.env.CRYPTO_WALLET || '';
 let ttsServer = process.env.TTS_SERVER || 'http://127.0.0.1:8000';
 global.TTS_SERVER = ttsServer;
@@ -1445,6 +1450,10 @@ async function sendInitialData(ws) {
         }
       }).catch(() => {});
     }
+
+    // Biometrics (the phone's last sync or health_export.json).
+    const health = healthStore.read();
+    if (health.connected) ws.send(JSON.stringify({ type: 'health', data: health }));
 
     // 3. Send latest crypto
     if (cachedCrypto) {
@@ -2273,78 +2282,15 @@ setInterval(refreshFeed, 5 * 60 * 1000);
 // ── Crypto Wallet ───────────────────────────────────────────────────────────
 let cachedCrypto = null;
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(id);
-  }
-}
-
 async function getCryptoData() {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(CRYPTO_WALLET)) return null; // no wallet configured
+  const addresses = parseWalletAddresses(CRYPTO_WALLET);
+  if (!addresses.length) return null; // no wallet configured
   try {
-    const TOKENS = [
-      { symbol: 'ETH', name: 'Ethereum', address: null, decimals: 18, cgId: 'ethereum' },
-      { symbol: 'USDC', name: 'USDC', address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6, cgId: 'usd-coin' },
-      { symbol: 'DEGEN', name: 'Degen', address: '0x4ed4E862860beD51a9570b96d89aF5E1B0Efefed', decimals: 18, cgId: 'degen-base' },
-      { symbol: 'AERO', name: 'Aerodrome', address: '0x940181a94A35A4569E4529A3CDfB74e38FD98631', decimals: 18, cgId: 'aerodrome-finance' },
-    ];
-
-    const cgIds = TOKENS.map(t => t.cgId).join(',');
-    const [pricesRes, ...balancesRes] = await Promise.all([
-      fetchWithTimeout(`https://api.coingecko.com/api/v3/simple/price?ids=${cgIds}&vs_currencies=usd&include_24hr_change=true`),
-      // Native ETH balance
-      fetchWithTimeout('https://mainnet.base.org', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', method: 'eth_getBalance', params: [CRYPTO_WALLET, 'latest'], id: 1 }),
-      }),
-      // Token balances
-      ...TOKENS.filter(t => t.address).map(t => 
-        fetchWithTimeout('https://mainnet.base.org', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ 
-            jsonrpc: '2.0', 
-            method: 'eth_call', 
-            params: [{ to: t.address, data: '0x70a08231000000000000000000000000' + CRYPTO_WALLET.slice(2) }, 'latest'], 
-            id: 1 
-          }),
-        })
-      )
-    ]);
-
-    const pricesJson = await pricesRes.json();
-    const nativeBalJson = await balancesRes[0].json();
-    const tokenBalJsons = await Promise.all(balancesRes.slice(1).map(r => r.json()));
-
-    let totalUsd = 0;
-    const nativeBalance = Number(BigInt(nativeBalJson.result || '0x0')) / 1e18;
-    totalUsd += nativeBalance * (pricesJson?.ethereum?.usd || 0);
-
-    const tokenData = TOKENS.filter(t => t.address).map((t, i) => {
-      const bal = Number(BigInt(tokenBalJsons[i].result || '0x0')) / Math.pow(10, t.decimals);
-      const price = pricesJson?.[t.cgId]?.usd || 0;
-      totalUsd += bal * price;
-      return { ...t, balance: bal, price };
-    });
-
-    const ethPrice = pricesJson?.ethereum?.usd || 0;
-    const ethChange = pricesJson?.ethereum?.usd_24h_change || 0;
-
-    return {
-      address: CRYPTO_WALLET,
-      balanceBase: nativeBalance.toFixed(4),
-      ethPrice: ethPrice.toFixed(2),
-      ethChange: ethChange.toFixed(2),
-      totalUsd: totalUsd.toFixed(2),
-      network: 'BASE',
-      tokens: tokenData
-    };
-  } catch(e) {
+    const portfolio = await loadPortfolio(addresses);
+    // Nothing came back: keep what was shown for these addresses (a chain API may be down).
+    if (!portfolio && cachedCrypto?.addresses?.join() === addresses.join()) return cachedCrypto;
+    return walletPanel(portfolio, addresses);
+  } catch (e) {
     console.error('Crypto error:', e.message);
     return cachedCrypto;
   }
@@ -2355,18 +2301,8 @@ async function refreshCrypto() {
   if (cachedCrypto) broadcast({ type: 'crypto', data: cachedCrypto });
 }
 refreshCrypto();
-setInterval(refreshCrypto, 30 * 1000);
+setInterval(refreshCrypto, 60 * 1000);
 
-// ── Apple Health (file-based) ───────────────────────────────────────────────
-async function getHealthData() {
-  try {
-    if (fs.existsSync(HEALTH_FILE)) {
-      const raw = fs.readFileSync(HEALTH_FILE, 'utf8');
-      return { ...JSON.parse(raw), connected: true };
-    }
-  } catch(e) {}
-  return { connected: false };
-}
 // ── Local Image Proxy ──────────────────────────────────────────────────────────
 const LOCAL_MEDIA_TYPES = Object.fromEntries(
   'obj glb gltf stl fbx mp4 webm mov avi mkv mp3 wav ogg m4a aac flac pdf png heic jpg jpeg gif webp svg bmp'.split(' ').map((e) => [e, true]),
@@ -2668,9 +2604,7 @@ app.get('/api/server/status', async (req, res) => {
 });
 
 
-app.get('/api/health/status', async (req, res) => {
-  res.json(await getHealthData());
-});
+
 
 // ── Spotify Control (AppleScript) ──────────────────────────────────────────
 async function spotifyScript(cmd) {
@@ -2733,6 +2667,7 @@ app.get('/api/spotify/state', async (req, res) => {
 // ── Rich result cards: real data behind them ─────────────────────────────────
 registerCardRoutes(app, { broadcast: (msg) => broadcast(msg) });
 // Whoever holds this server's API_KEY is its owner (no Jarvis Cloud tokens here).
+registerHealthRoutes(app, { store: healthStore, role: (req) => authorize(requestKey(req)), broadcast: (msg) => broadcast(msg) });
 registerBusinessRoutes(app, {
   service: businessService,
   role: (req) => (isAuthorized(requestKey(req)) ? 'owner' : null),
@@ -2777,23 +2712,33 @@ async function checkRenderer() {
 if (process.platform === 'win32') setInterval(checkRenderer, RENDERER_CHECK_MS);
 
 // ── Quick Actions ───────────────────────────────────────────────────────────
-app.post('/api/action/:name', async (req, res) => {
+// GET only downloads a log (a link the apps can open); every other action is a POST.
+app.get('/api/action/download-logs', (req, res, next) => { req.params = { name: 'download-logs' }; next(); }, quickActionHandler);
+app.post('/api/action/:name', quickActionHandler);
+async function quickActionHandler(req, res) {
   const { name } = req.params;
   try {
     switch (name) {
       case 'flush-cache': {
-        await fetch('http://localhost:11434/api/delete', { method: 'DELETE', body: JSON.stringify({ name: 'cache' }) }).catch(() => {});
-        broadcastLog('[ACTION] Cache flush requested.');
-        broadcastNotification({ label: 'QUICK ACTION', msg: 'Cache flush executed', kind: 'info' });
-        return res.json({ ok: true, msg: 'Cache flush requested' });
+        const r = await flushCaches({
+          steps: {
+            'card lookups': () => clearCached(),
+            'news feed': () => { cachedFeed = []; },
+            wallet: () => { cachedCrypto = null; },
+            'avatar list': () => { rendererAvatarsCache = { at: 0, list: null }; },
+          },
+          ollamaServers: OLLAMA_SERVERS,
+          refresh: [refreshFeed, refreshCrypto, () => detectAgents({ refresh: true })],
+        });
+        broadcastLog(`[ACTION] Flush cache: ${r.msg}`);
+        broadcastNotification({ label: 'FLUSH CACHE', msg: r.msg, kind: r.failed.length ? 'warn' : 'success' });
+        return res.json({ ok: true, msg: r.msg, cleared: r.cleared, models: r.models });
       }
       case 'download-logs': {
-        const reqFile = req.query.file || req.body?.file || 'backend.log';
-        const allowed = ['backend.log', 'live_avatar.log', 'live_avatar_renderer.log', 'frontend.log', 'voice_server.log'];
-        const target = allowed.includes(reqFile) ? reqFile : 'backend.log';
-        const logPath = path.resolve('..', target);
-        if (fs.existsSync(logPath)) return res.download(logPath, target);
-        return res.status(404).json({ error: `Log ${target} not found` });
+        const reqFile = String(req.query.file || req.body?.file || 'backend.log');
+        const { file, name: logName } = resolveLogFile(reqFile, { home: process.env.JARVIS_HOME, root: path.resolve('..') });
+        if (file) return res.download(file, logName);
+        return res.status(404).json({ error: `Log ${logName} not found` });
       }
       case 'sync-repo': {
         const { stdout } = await execAsync('git -C .. fetch origin main && git -C .. reset --hard origin/main 2>&1');
@@ -2878,7 +2823,7 @@ app.post('/api/action/:name', async (req, res) => {
   } catch(e) {
     res.status(500).json({ error: e.message });
   }
-});
+}
 
 // ── Gemini Live API Integration ─────────────────────────────────────────────
 async function syncGeminiLiveState() {

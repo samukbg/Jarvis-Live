@@ -21,6 +21,13 @@ export function cached(key, ttlMs, fn) {
   return promise;
 }
 
+/** Forgets every cached lookup (Quick actions → Flush cache). Returns how many there were. */
+export function clearCached() {
+  const n = cache.size;
+  cache.clear();
+  return n;
+}
+
 export const norm = (s) =>
   String(s ?? '')
     .normalize('NFD')
