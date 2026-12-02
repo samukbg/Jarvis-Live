@@ -26,7 +26,7 @@ import { TTSEngine } from './tts/TTSEngine.js';
 import { STTProxy } from './stt/STTProxy.js';
 import { AgyWorker } from './hermes/workers/AgyWorker.js';
 import { ClaudeWorker } from './hermes/workers/ClaudeWorker.js';
-import { getCrossPlatformEnv, getCrossPlatformCommand, getSpawnOptions, escapeArg, safeCliName, shellArg } from './shared/osUtils.js';
+import { agentSpawnOptions, getCrossPlatformEnv, getCrossPlatformCommand, getSpawnOptions, escapeArg, safeCliName, shellArg } from './shared/osUtils.js';
 import { HermesCLIWorker } from './hermes/workers/HermesCLIWorker.js';
 import { HermesRuntime } from './hermes/HermesRuntime.js';
 import { WorkerRegistry } from './hermes/WorkerRegistry.js';
@@ -59,6 +59,8 @@ import { withoutEchoedInput } from './avatar/streamerErrors.js';
 import { withSessionLanguage } from './avatar/sessionLanguage.js';
 import { createStatusCollector } from './system/serverStatus.js';
 import { createAgentDetector } from './agents/detect.js';
+import { agentCommand, runAgentCli } from './agents/agentCli.js';
+import { normalizeAgent, runMultiAgent, SCOPES } from './agents/multiAgent.js';
 import { UtteranceJoiner } from './avatar/utteranceJoiner.js';
 import { acknowledgement } from './conversation/acknowledge.js';
 import { agyModelArgs } from './agents/agyModel.js';
@@ -1034,6 +1036,11 @@ const userLanguages = () => voiceLanguages;
 // When a device last sent what followed "Hey Jarvis" (wake_text): mic_toggle skips its greeting.
 let lastWakeTextAt = 0;
 let selectedModels = { hermes: 'nvidia/nemotron-3-super-120b-a12b:free', gemini: 'gemini-3.8-flash', claude: 'sonnet' };
+// The apps' "Multi-agent" switch: the selected agent (and its model) orchestrates a team for every
+// delegated task (agents/multiAgent.js). Scope 'same': sub-agents of its own company only;
+// 'mixed': any agent installed here. The apps keep it and send it again when they connect.
+let multiAgent = { on: false, scope: 'mixed' };
+const multiAgentRuns = new Set(); // their AbortControllers: "stop" or a new command ends them
 
 /** `agy` arguments for the selected Gemini model, valid for this agy's model list (agents/agyModel.js). */
 // Voice delegations: someone is waiting on the answer → the chosen model at low effort
@@ -1185,7 +1192,7 @@ wss.on('connection', (ws) => {
   clients.add(ws);
   // Send initial state on connect
   sendInitialData(ws);
-  ws.send(JSON.stringify({ type: 'state_sync', activeModel, selectedModels, geminiLiveMode, activeLanguage, liveVoiceProvider: activeVoiceProvider() }));
+  ws.send(JSON.stringify({ type: 'state_sync', activeModel, selectedModels, multiAgent, geminiLiveMode, activeLanguage, liveVoiceProvider: activeVoiceProvider() }));
 
   ws.on('message', (message, isBinary) => handleClientMessage(ws, message, isBinary));
   ws.on('close', () => { clients.delete(ws); phoneBridge.unregister(ws); if (voiceOwner === ws) voiceOwner = null; });
@@ -1270,6 +1277,14 @@ function handleClientMessage(ws, message, isBinary) {
         selectedModels[data.agent] = data.model;
         console.log(`[STATE] Specific model for ${data.agent.toUpperCase()} set to: ${data.model}`);
         broadcast({ type: 'state_sync', selectedModels });
+      }
+      if (data.type === 'set_multi_agent') {
+        multiAgent = {
+          on: typeof data.on === 'boolean' ? data.on : multiAgent.on,
+          scope: SCOPES.includes(data.scope) ? data.scope : multiAgent.scope,
+        };
+        broadcastLog(`[SYSTEM] Multi-agent ${multiAgent.on ? `on: ${activeModel.toUpperCase()} orchestrates ${multiAgent.scope === 'same' ? 'its own sub-agents' : 'any installed agent'}` : 'off'}`);
+        broadcast({ type: 'state_sync', multiAgent });
       }
         if (data.type === 'set_language') {
         activeLanguage = data.language || 'eng';
@@ -1396,7 +1411,7 @@ app.get('/api/watch/events', (req, res) => {
   const client = new WatchClient(res);
   watchSessions.set(id, client);
   clients.add(client);
-  client.send({ type: 'state_sync', activeModel, selectedModels, geminiLiveMode, activeLanguage, liveVoiceProvider: activeVoiceProvider() });
+  client.send({ type: 'state_sync', activeModel, selectedModels, multiAgent, geminiLiveMode, activeLanguage, liveVoiceProvider: activeVoiceProvider() });
   // Keeps proxies (Cloudflare) from closing an idle stream.
   const ping = setInterval(() => client.send({ type: 'ping' }), 15000);
   req.on('close', () => {
@@ -1433,7 +1448,7 @@ async function sendInitialData(ws) {
     ws.send(JSON.stringify({ 
       type: 'state_sync', 
       activeModel, 
-      selectedModels, 
+      selectedModels, multiAgent, 
       geminiLiveMode, 
       activeLanguage,
       liveVoiceProvider: activeVoiceProvider(),
@@ -1585,6 +1600,7 @@ let lastWebSpeechTime = 0; // track when WebSpeech last fired so Moshi doesn't d
 
 function cancelActiveCommands() {
   stopSpeaking();
+  for (const run of multiAgentRuns) run.abort();
   if (activeProcesses.size > 0) {
     broadcastLog(`[SYSTEM] Canceling previous command...`);
     for (const proc of activeProcesses) {
@@ -1786,6 +1802,18 @@ const liveVoiceOptions = {
   delegateToAgent: async (task, agentId, isLiveDelegation = false) => {
     broadcastLog(`[DELEGATION] Forwarding task to ${agentId.toUpperCase()}: ${task}`);
     try {
+      // Multi-agent on: the selected agent orchestrates (the one the voice picked is a hint).
+      if (multiAgent.on) {
+        const team = await orchestrateTeam(task, { voice: true, hint: agentId });
+        if (team.mode === 'team') return team.cancelled ? 'Cancelled' : team.text;
+      }
+      if (agentId === 'openclaw') {
+        const r = await runAgentCli('openclaw', {
+          prompt: buildTaskQuery(task, { voice: true }), model: selectedModels.openclaw, timeoutMs: 5 * 60_000,
+          register: (p) => activeProcesses.add(p), unregister: (p) => activeProcesses.delete(p),
+        });
+        return r.ok ? r.text : `OpenClaw failed: ${r.error}`;
+      }
       if (agentId === 'claude') return await claudeWorker.handleCommand(task, 'voice', { isLiveDelegation });
       if (agentId === 'agy' || agentId === 'gemini' || agentId === 'antigravity') return await agyWorker.handleCommand(task, 'voice', { isLiveDelegation });
       if (agentId === 'nexus') return await agyWorker.handleCommand(`[Browser] ${task}`, 'voice', { isLiveDelegation }); 
@@ -1922,6 +1950,48 @@ function runCodexTask(task) {
   });
 }
 
+/**
+ * With the Multi-agent switch on: the selected agent orchestrates a team for this task
+ * (agents/multiAgent.js) → { mode: 'single' } when it keeps the task to itself, else
+ * { mode: 'team', text, results, cancelled }. `hint`: the agent a voice session picked.
+ */
+async function orchestrateTeam(task, { voice = false, hint = null } = {}) {
+  if (!multiAgent.on) return { mode: 'single' };
+  const { agents = [] } = await detectAgents().catch(() => ({ agents: [] }));
+  const agyModels = agents.find((a) => a.id === 'gemini')?.models || [];
+  const effort = voice && VOICE_AGENT_EFFORT !== 'selected' ? VOICE_AGENT_EFFORT : undefined;
+  const ctrl = new AbortController();
+  multiAgentRuns.add(ctrl);
+  const busy = new Map();
+  try {
+    return await runMultiAgent({
+      task, voice, signal: ctrl.signal,
+      hint: hint && normalizeAgent(hint) !== normalizeAgent(activeModel) ? hint : null,
+      orchestrator: { agent: activeModel, model: selectedModels[activeModel] || null },
+      scope: multiAgent.scope, agents, defaults: selectedModels,
+      run: (agent, { prompt, model, purpose, signal }) => runAgentCli(agent, {
+        prompt: purpose === 'subtask' ? buildTaskQuery(prompt, { voice }) : prompt,
+        model, agyModels, effort, signal,
+        timeoutMs: (voice ? 5 : 15) * 60_000,
+        register: (p) => activeProcesses.add(p),
+        unregister: (p) => activeProcesses.delete(p),
+      }),
+      emit: (e) => {
+        broadcast(e);
+        if (e.phase === 'plan') broadcastLog(`[MULTI-AGENT] ${e.subtasks.map((t) => `${t.agent}${t.model ? `/${t.model}` : ''}: ${t.title}`).join(' | ')}`);
+        if (e.phase === 'subtask' && e.status !== 'running') broadcastLog(`[MULTI-AGENT] ${e.id} ${e.status} in ${Math.round((e.ms || 0) / 1000)} s${e.error ? `: ${e.error}` : ''}`);
+      },
+      onAgentBusy: (agent, on) => {
+        const n = Math.max(0, (busy.get(agent) || 0) + (on ? 1 : -1));
+        busy.set(agent, n);
+        broadcastAgentStatus(agent === 'gemini' ? 'agy' : agent, n ? 'WORKING' : 'IDLE'); // the apps' Antigravity card is 'agy'
+      },
+    });
+  } finally {
+    multiAgentRuns.delete(ctrl);
+  }
+}
+
 function spawnHermes(agentId, prompt, task) {
   return hermesWorker.spawnHermes(agentId, prompt, task);
 }
@@ -2033,6 +2103,24 @@ async function executeOrchestration(command, source = 'text') {
   const lowerCmd = command.toLowerCase();
 
   try {
+    // Multi-agent on: the selected agent may hand the task to a team (agents/multiAgent.js).
+    if (multiAgent.on) {
+      const team = await orchestrateTeam(command, { voice: source.startsWith('voice') });
+      if (team.mode === 'team') {
+        broadcastAgentStatus('jarvis', 'IDLE');
+        broadcastAgentStatus(activeModel, 'IDLE');
+        if (team.cancelled) {
+          broadcastLog('[SYSTEM] Previous command cancelled');
+          return 'Cancelled';
+        }
+        const answer = cleanHermesOutput(team.text).trim() || 'The team finished without an answer.';
+        broadcastLog(`JARVIS: ${answer.replace(/\s*\n+\s*/g, ' ').slice(0, 300)}`);
+        broadcast({ type: 'agent_result', agentId: 'jarvis', agentName: activeModel.toUpperCase(), result: answer, isDelegated: true });
+        broadcast({ type: 'voice_transcript', text: answer, role: 'assistant', is_final: true });
+        if (source.startsWith('voice')) speak(answer);
+        return answer;
+      }
+    }
     // Jarvis handles it directly
     let styleInstruction = "Keep your response conversational and natural.";
       if (source.startsWith('voice')) {
@@ -2080,6 +2168,12 @@ User: ${command}`;
           '--output-format', 'text',
           '--model', shellArg(selectedModels.claude || 'sonnet'),
         ], getSpawnOptions());
+        proc.stdin?.on('error', () => {});
+        proc.stdin?.end(sysPrompt + '\n');
+      } else if (activeModel === 'openclaw') {
+        // One OpenClaw turn through the user's Gateway, in a session of its own (agents/agentCli.js).
+        const c = agentCommand('openclaw', { prompt: sysPrompt, model: selectedModels.openclaw });
+        proc = spawn(getCrossPlatformCommand(c.cmd), c.args, agentSpawnOptions());
         proc.stdin?.on('error', () => {});
         proc.stdin?.end(sysPrompt + '\n');
       } else {

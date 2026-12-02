@@ -10,7 +10,10 @@ function pickModel(selection, available) {
   if (EFFORT.test(m)) return ['--model', m];
   const pick = ['medium', 'high', 'low'].map((e) => `${m}-${e}`).find((id) => available.includes(id))
     || available.find((id) => id.startsWith(`${m}-`));
-  return pick ? ['--model', pick] : ['--model', m, '--effort', 'medium'];
+  if (pick) return ['--model', pick];
+  // A model agy no longer offers (agy 1.5 dropped gemini-3.8-flash for Gemini 4): agy refused it
+  // ("--effort is not supported"), so the first model it lists. Unknown list: as chosen.
+  return available.length ? ['--model', available[0]] : ['--model', m, '--effort', 'medium'];
 }
 
 /**

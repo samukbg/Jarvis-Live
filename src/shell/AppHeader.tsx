@@ -1,12 +1,13 @@
 // The app header (mobile AppHeader): wordmark + live status, screen switch, the agent/model
 // picker, the Gemini Live switch, language and settings — one glass bar.
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, ChevronDown, History, Orbit, Settings, Waypoints } from 'lucide-react';
+import { Building2, Check, ChevronDown, History, Orbit, Settings, Users, Waypoints } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, liveVoiceLabel } from '../store';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { IconButton, Pressable, SegmentedControl, StatusDot, Switch, alpha, palette, spring } from '../ui';
 import { providerFor, providersFor, useVoiceStatus } from './status';
+import { MultiAgentRunCard } from './MultiAgentRunCard';
 
 /** Opens the results history; a small count once there are entries. */
 function HistoryButton() {
@@ -41,6 +42,8 @@ function ModelPicker() {
   const selectedModels = useStore((s) => s.selectedModels);
   const setSelectedModel = useStore((s) => s.setSelectedModel);
   const availableModels = useStore((s) => s.availableModels);
+  const multiAgent = useStore((s) => s.multiAgent);
+  const setMultiAgent = useStore((s) => s.setMultiAgent);
   const providers = useMemo(() => providersFor(installedAgents), [installedAgents]);
   const provider = providerFor(providers, aiModel);
   const [open, setOpen] = useState(false);
@@ -70,7 +73,10 @@ function ModelPicker() {
           <Icon size={14} />
         </span>
         <span className="min-w-0 text-left leading-tight">
-          <span className="block t-subhead">{provider.label}</span>
+          <span className="flex min-w-0 items-center gap-1 t-subhead">
+            <span className="truncate">{provider.label}</span>
+            {multiAgent.on && <span className="inline-flex shrink-0 items-center gap-1" style={{ color: palette.violet }} title="Multi-agent: this agent orchestrates a team"><Users size={12} aria-hidden /><span className="max-sm:hidden">Team</span></span>}
+          </span>
           <span className="block max-w-[150px] truncate t-caption" style={{ color: palette.textTertiary }}>{selectedModels[aiModel] || 'Default model'}</span>
         </span>
         <motion.span animate={{ rotate: open ? 180 : 0 }} transition={spring.snappy} style={{ color: palette.textTertiary }}>
@@ -88,7 +94,28 @@ function ModelPicker() {
             transition={spring.snappy}
             className="popover shadow-float absolute right-0 top-[calc(100%+10px)] z-[60] w-[320px] origin-top-right rounded-[20px] p-2"
           >
-            <div className="px-2 pt-1 pb-2 t-eyebrow" style={{ color: palette.textTertiary }}>Agent</div>
+            <button role="menuitemcheckbox" aria-checked={multiAgent.on} onClick={() => setMultiAgent({ on: !multiAgent.on })}
+              className="flex w-full items-center gap-3 rounded-[14px] px-2 py-2 text-left transition-colors hover:bg-[rgba(148,210,255,0.06)]">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px]" style={{ background: alpha(palette.violet, 36), color: palette.violet }}><Users size={15} /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block t-callout">Multi-agent</span>
+                <span className="block t-caption" style={{ color: palette.textTertiary }}>The agent below plans each task and hands parts to a team</span>
+              </span>
+              <Switch value={multiAgent.on} color={palette.violet} />
+            </button>
+            {multiAgent.on && (
+              <SegmentedControl
+                label="Sub-agents"
+                compact
+                accent={palette.violet}
+                className="mx-2 mb-1 mt-1"
+                segments={[{ key: 'same', label: 'Same company', icon: Building2 }, { key: 'mixed', label: 'Any agent', icon: Users }]}
+                value={multiAgent.scope}
+                onChange={(scope) => setMultiAgent({ scope })}
+              />
+            )}
+            <div className="mx-2 my-2 h-px" style={{ background: palette.stroke }} />
+            <div className="px-2 pb-2 t-eyebrow" style={{ color: palette.textTertiary }}>{multiAgent.on ? 'Orchestrator' : 'Agent'}</div>
             {providers.length === 0 && <div className="px-2 pb-2 t-footnote" style={{ color: palette.textTertiary }}>No agents reported by this server yet.</div>}
             {providers.map((p) => {
               const PIcon = p.icon;
@@ -143,6 +170,7 @@ export function AppHeader() {
 
   return (
     <header className="relative z-30 px-4 pt-4 md:px-6">
+      <MultiAgentRunCard />
       <div className="glass shadow-float flex flex-wrap items-center gap-3 rounded-[24px] px-4 py-2.5 lg:flex-nowrap">
         <div className="mr-auto flex min-w-0 items-center gap-4">
           <div className="min-w-0">

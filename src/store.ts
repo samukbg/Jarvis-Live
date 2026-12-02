@@ -6,6 +6,8 @@ import {
   type ResolvedServer, type ServerSettings,
 } from './server/serverConnection';
 import type { ClapSensitivity } from './server/wakeStandby';
+import { nextMultiAgentRun, type MultiAgentRun, type MultiAgentSettings } from './multiAgent';
+export type { MultiAgentRun, MultiAgentScope, MultiAgentSettings, MultiAgentSubtask } from './multiAgent';
 
 export interface Agent {
   id: string;
@@ -139,6 +141,12 @@ interface AppState {
   setAiModel: (model: AiModel) => void;
   selectedModels: Record<AiModel, string>;
   setSelectedModel: (agent: AiModel, model: string) => void;
+  multiAgent: MultiAgentSettings;
+  /** Chosen on this device: sent again when it connects (else the server's setting stands). */
+  multiAgentChosen: boolean;
+  setMultiAgent: (patch: Partial<MultiAgentSettings>) => void;
+  multiAgentRun: MultiAgentRun | null;
+  dismissMultiAgentRun: () => void;
   agents: Agent[];
   updateAgent: (id: string, updates: Partial<Agent>) => void;
   logs: string[];
@@ -350,6 +358,7 @@ export const useStore = create<AppState>((set, get) => {
         failedConnects = 0;
         set({ serverError: null, wsConnected: true });
         get().refreshAgents();
+        if (get().multiAgentChosen) ws?.send(JSON.stringify({ type: 'set_multi_agent', ...get().multiAgent }));
         alignAvatar();
         get().addLog('[SYSTEM] Connected to Jarvis backend.');
         // Request immediate state sync
@@ -369,12 +378,16 @@ export const useStore = create<AppState>((set, get) => {
             case 'state_sync':
               if (msg.activeModel !== undefined) set({ aiModel: msg.activeModel });
               if (msg.selectedModels !== undefined) set({ selectedModels: msg.selectedModels });
+              if (msg.multiAgent && typeof msg.multiAgent.on === 'boolean') set({ multiAgent: { on: msg.multiAgent.on, scope: msg.multiAgent.scope === 'same' ? 'same' : 'mixed' } });
               if (msg.geminiLiveMode !== undefined) set({ geminiLiveMode: msg.geminiLiveMode });
               if (msg.activeLanguage !== undefined) set({ language: msg.activeLanguage });
               if (msg.liveVoiceProvider !== undefined) set({ liveVoiceProvider: msg.liveVoiceProvider });
               break;
             case 'live_voice_provider':
               if (msg.provider !== undefined) set({ liveVoiceProvider: msg.provider });
+              break;
+            case 'multi_agent':
+              set({ multiAgentRun: nextMultiAgentRun(get().multiAgentRun, msg) });
               break;
             case 'log': get().addLog(msg.message); break;
             case 'wipe_logs': get().clearLogs(); break;
@@ -889,6 +902,16 @@ export const useStore = create<AppState>((set, get) => {
   setScreen: (screen) => set({ screen }),
   
   aiModel: 'gemini',
+  multiAgent: { on: false, scope: 'mixed' },
+  multiAgentChosen: false,
+  setMultiAgent: (patch) => {
+    const multiAgent = { ...get().multiAgent, ...patch };
+    set({ multiAgent, multiAgentChosen: true });
+    saveLocalSettings(get());
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'set_multi_agent', ...multiAgent }));
+  },
+  multiAgentRun: null,
+  dismissMultiAgentRun: () => set({ multiAgentRun: null }),
   setAiModel: (model) => {
     set({ aiModel: model });
     // Notify server of model change
@@ -1217,6 +1240,9 @@ export const useStore = create<AppState>((set, get) => {
             wakeHeyJarvis: parsed.wakeHeyJarvis === true,
             wakeClap: parsed.wakeClap === true,
             clapSensitivity: ['less', 'normal', 'more'].includes(parsed.clapSensitivity) ? parsed.clapSensitivity : 'normal',
+            ...(parsed.multiAgentChosen && typeof parsed.multiAgent?.on === 'boolean'
+              ? { multiAgent: { on: parsed.multiAgent.on, scope: parsed.multiAgent.scope === 'same' ? 'same' : 'mixed' }, multiAgentChosen: true }
+              : {}),
           });
         }
       } catch (e) {}
@@ -1270,6 +1296,8 @@ function saveLocalSettings(next: AppState) {
       wakeHeyJarvis: next.wakeHeyJarvis,
       wakeClap: next.wakeClap,
       clapSensitivity: next.clapSensitivity,
+      multiAgent: next.multiAgent,
+      multiAgentChosen: next.multiAgentChosen,
     }));
   } catch { /* storage blocked: the setting lasts this session */ }
 }

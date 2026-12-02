@@ -13,7 +13,7 @@ export const AGENTS = [
   { key: 'claude', cli: 'claude', name: 'Claude', vendor: 'Anthropic Claude Code', driven: true },
   { key: 'hermes', cli: 'hermes', name: 'Hermes', vendor: 'Nous Hermes Agent', driven: true },
   { key: 'codex', cli: 'codex', name: 'Codex', vendor: 'OpenAI Codex CLI', driven: true },
-  { key: 'openclaw', cli: 'openclaw', name: 'OpenClaw', vendor: 'OpenClaw', driven: false },
+  { key: 'openclaw', cli: 'openclaw', name: 'OpenClaw', vendor: 'OpenClaw', driven: true },
   { key: 'gemini-cli', cli: 'gemini', name: 'Gemini CLI', vendor: 'Google Gemini CLI', driven: false },
 ];
 
@@ -118,7 +118,8 @@ export function createAgentDetector({ exec, fetchImpl = fetch, env = process.env
     'gemini-cli': async () => (env.GEMINI_API_KEY
       ? apiModels(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${env.GEMINI_API_KEY}`, {}, (id) => id.startsWith('gemini') && !/(embedding|tts|live|native-audio|image|transcribe)/.test(id))
       : []),
-    openclaw: async () => [],
+    // `openclaw models list --plain`: one model key per line ("provider/model").
+    openclaw: async () => String(await run('openclaw models list --plain', 20000) || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[\w.:/@+-]+$/.test(l)).slice(0, MAX_MODELS_PER_PROVIDER),
   };
 
   async function detect() {

@@ -3,7 +3,7 @@
 
 const AGENT_NAMES = {
   agy: 'Antigravity', gemini: 'Antigravity', antigravity: 'Antigravity', nexus: 'Antigravity',
-  claude: 'Claude', hermes: 'Hermes', codex: 'Codex',
+  claude: 'Claude', hermes: 'Hermes', codex: 'Codex', openclaw: 'OpenClaw',
 };
 
 const PHRASES = {

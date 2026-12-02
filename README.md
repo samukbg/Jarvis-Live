@@ -69,8 +69,11 @@ Most "AI assistants" are a chat box. Jarvis Live is an **AI operating layer for 
 | **Codex** | [OpenAI Codex CLI](https://github.com/openai/codex) | Coding tasks in your repos |
 | **Antigravity** | Google Antigravity (`agy`) | Autonomous multi-step work |
 | **Hermes** | [Nous Hermes Agent](https://github.com/NousResearch/hermes-agent) on local LLMs | Private, offline execution |
+| **OpenClaw** | [OpenClaw](https://github.com/openclaw/openclaw) through your own Gateway | Your messaging channels, personal automations |
 
 Jarvis **auto-detects** which agent CLIs are installed, lists their models, routes each request with a fast-path (say "ask Claude to…") or an LLM planner, streams progress to the UI and **reads the outcome back to you**.
+
+**Multi-agent orchestrator**: turn on **Multi-agent** in the model picker and the agent you selected becomes the orchestrator. It splits each delegated task into parts and runs them in parallel on a team — sub-agents of its own company (**Same company**: Claude → Sonnet / Opus / Haiku) or any agent installed on your computer (**Any agent**) — then writes one answer from their results. A live card shows each sub-agent, its model and its progress; a simple task stays with the orchestrator alone.
 
 ### Live avatar
 - Photoreal talking head powered by **[AVTR-1](https://github.com/avaturn-live/avtr-1)**: lip-sync *and* active listening, 25 fps, TensorRT-accelerated.

@@ -28,3 +28,10 @@ test('voice delegations: the same model at the effort asked for, when agy offers
   assert.deepEqual(agyModelArgs('gemini-3.8-flash', [], { effort: 'low' }), ['--model', 'gemini-3.8-flash', '--effort', 'low']);
   assert.deepEqual(agyModelArgs('', models, { effort: 'low' }), ['--model', 'gemini-3.8-flash-low']);
 });
+
+test('a saved model agy no longer offers: its first model, not a model agy refuses', () => {
+  const agy15 = ['gemini-4-neon-high', 'gemini-4-neon-low', 'gemini-4-carbon-medium'];
+  assert.deepEqual(agyModelArgs('gemini-3.8-flash', agy15), ['--model', 'gemini-4-neon-high']);
+  assert.deepEqual(agyModelArgs('gemini-3.8-flash', agy15, { effort: 'low' }), ['--model', 'gemini-4-neon-low']);
+  assert.deepEqual(agyModelArgs('gemini-4-carbon', agy15), ['--model', 'gemini-4-carbon-medium']);
+});
