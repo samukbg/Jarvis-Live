@@ -14,6 +14,7 @@ applies the hybrid nominal/wall-clock rule); the track does not re-stamp.
 
 import asyncio
 import fractions
+import time
 from typing import Literal
 
 import av
@@ -25,6 +26,7 @@ from av.frame import Frame as AvFrame
 from avaturn_live_streamer.core.logs import get_logger
 from avaturn_live_streamer import constant
 from avaturn_live_streamer.localrtc.encoder_probe import install_encoder_probe
+from avaturn_live_streamer.localrtc.encoder_tuning import install_encoder_tuning
 from avaturn_live_streamer.speech.speech_buffer import SpeechBuffer
 from avaturn_live_streamer.utils.latency_probe import PROBE
 
@@ -44,6 +46,7 @@ class _QueuedVideoTrack(MediaStreamTrack):
     def __init__(self) -> None:
         super().__init__()
         self._queue: asyncio.Queue[av.VideoFrame | None] = asyncio.Queue(maxsize=6)
+        self.last_pull = time.monotonic()  # when the WebRTC sender last took a frame
 
     async def push(self, frame: av.VideoFrame) -> None:
         if self._queue.full():
@@ -56,6 +59,7 @@ class _QueuedVideoTrack(MediaStreamTrack):
 
     async def recv(self) -> AvFrame:
         frame = await self._queue.get()
+        self.last_pull = time.monotonic()
         if frame is None:
             self.stop()
             raise ConnectionError("video track closed")
@@ -71,6 +75,7 @@ class _QueuedAudioTrack(MediaStreamTrack):
         super().__init__()
         self._queue: asyncio.Queue[av.AudioFrame | None] = asyncio.Queue(maxsize=64)
         self._pts: int = 0
+        self.last_pull = time.monotonic()
 
     async def push(self, samples: np.ndarray) -> None:
         """`samples` is int16 mono shaped (N,) or (1, N)."""
@@ -84,10 +89,20 @@ class _QueuedAudioTrack(MediaStreamTrack):
             frame.pts = self._pts
             frame.time_base = _AUDIO_TIME_BASE
             self._pts += chunk.shape[0]
-            await self._queue.put(frame)
+            # Like video: never wait for a sender that stopped pulling (a phone gone without
+            # closing the connection). Waiting here froze the whole avatar pipeline, which then
+            # held the GPU's only session slot for nobody.
+            if self._queue.full():
+                try:
+                    self._queue.get_nowait()
+                    PROBE.incr("rtc.audio_queue_drops")
+                except asyncio.QueueEmpty:
+                    pass
+            self._queue.put_nowait(frame)
 
     async def recv(self) -> AvFrame:
         frame = await self._queue.get()
+        self.last_pull = time.monotonic()
         if frame is None:
             self.stop()
             raise ConnectionError("audio track closed")
@@ -103,6 +118,7 @@ class LocalRTC:
     """
 
     def __init__(self, pc: RTCPeerConnection) -> None:
+        install_encoder_tuning()
         install_encoder_probe()
         self.pc = pc
         self._video_track = _QueuedVideoTrack()
@@ -184,6 +200,11 @@ class LocalRTC:
                         f"before reaching 'connected'"
                     )
                 await self.wait_state_change()
+
+    @property
+    def last_media_pull(self) -> float:
+        """When the WebRTC sender last took audio or video (time.monotonic())."""
+        return max(self._video_track.last_pull, self._audio_track.last_pull)
 
     async def push_video_frame(self, frame: av.VideoFrame) -> None:
         await self._video_track.push(frame)

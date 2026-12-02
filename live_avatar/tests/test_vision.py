@@ -33,3 +33,17 @@ def test_rejects_non_images_and_oversized_frames():
         box.publish("text/plain", "abc")
     with pytest.raises(ValueError):
         box.publish("image/jpeg", "x" * 11)
+
+
+def test_clear_drops_a_frame_not_yet_sent():
+    # A new avatar session starts clean: the last session's frame never reaches it.
+    async def scenario():
+        box = VisionFrameBox()
+        box.publish("image/jpeg", "last session")
+        box.clear()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(box.next(), 0.2)
+        box.publish("image/jpeg", "this session")
+        return await asyncio.wait_for(box.next(), 1)
+
+    assert asyncio.run(scenario()) == ("image/jpeg", "this session")

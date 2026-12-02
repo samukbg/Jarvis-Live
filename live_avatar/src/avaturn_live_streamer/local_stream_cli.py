@@ -681,6 +681,7 @@ def _make_app(
     @app.post("/api/avatar/offer/")
     async def offer(body: _OfferBody) -> dict[str, str]:
         await slot.claim()
+        VISION.clear()  # a camera frame posted for the last session never reaches this one
 
         # Build the conversation engine up front (mints any tokens) so credential
         # / network errors surface as HTTP 4xx/5xx here instead of disappearing

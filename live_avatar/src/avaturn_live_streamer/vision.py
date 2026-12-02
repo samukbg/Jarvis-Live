@@ -25,6 +25,10 @@ class VisionFrameBox:
         self._frame = (mime_type, data_b64)
         self._event.set()
 
+    def clear(self) -> None:
+        self._frame = None
+        self._event.clear()
+
     async def next(self) -> tuple[str, str]:
         while True:
             await self._event.wait()
