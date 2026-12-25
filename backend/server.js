@@ -52,6 +52,7 @@ import { GeminiLiveProvider } from './conversation/providers/GeminiLiveProvider.
 import { OpenAIRealtimeProvider } from './conversation/providers/OpenAIRealtimeProvider.js';
 import { LFMRealtimeProvider, DEFAULT_LFM_MODEL, DEFAULT_LOCAL_URL } from './conversation/providers/LFMRealtimeProvider.js';
 import { createLfmRuntime } from './voice/lfmRuntime.js';
+import { createVoiceOwner, PING_MS } from './voice/voiceOwner.js';
 import { PhoneBridge, PHONE_ACTION_PROMPT, PHONE_ACTION_TOOL } from './device/phoneActions.js';
 import { isAuthorized, issueLocalCallbackKey, requestKey } from './shared/auth.js';
 import { callbackReachable, callbackUrl, createAvatarSource, lanAddress } from './avatar/avatarSource.js';
@@ -1001,12 +1002,14 @@ const clients = new Set();
 // phone_action tool calls → the phone that registered with device_hello.
 const phoneBridge = new PhoneBridge({ log: (msg) => broadcastLog(msg) });
 
-// Jarvis's voice goes to the device you're talking from — the client that last turned
-// its mic on — not to every client: talking from the watch made the phone answer too.
-let voiceOwner = null;
+// Jarvis's voice goes to the device you're talking from, not to every client (voice/voiceOwner.js).
+const voiceOwner = createVoiceOwner({ clients });
 function voiceTargets() {
-  return voiceOwner && voiceOwner.readyState === WebSocket.OPEN ? [voiceOwner] : [...clients];
+  return voiceOwner.targets();
 }
+setInterval(() => {
+  for (const ws of wss.clients) if (ws.readyState === WebSocket.OPEN) try { ws.ping(); } catch (e) {}
+}, PING_MS).unref();
 
 function broadcast(msg) {
   const data = JSON.stringify(msg);
@@ -1190,12 +1193,16 @@ function speak(speechText, options = { interrupt: true }) {
 // ── WebSocket Client Handler ────────────────────────────────────────────────
 wss.on('connection', (ws) => {
   clients.add(ws);
+  ws.on('pong', () => voiceOwner.pong(ws));
   // Send initial state on connect
   sendInitialData(ws);
   ws.send(JSON.stringify({ type: 'state_sync', activeModel, selectedModels, multiAgent, geminiLiveMode, activeLanguage, liveVoiceProvider: activeVoiceProvider() }));
 
-  ws.on('message', (message, isBinary) => handleClientMessage(ws, message, isBinary));
-  ws.on('close', () => { clients.delete(ws); phoneBridge.unregister(ws); if (voiceOwner === ws) voiceOwner = null; });
+  ws.on('message', (message, isBinary) => {
+    voiceOwner.seen(ws);
+    handleClientMessage(ws, message, isBinary);
+  });
+  ws.on('close', () => { clients.delete(ws); phoneBridge.unregister(ws); voiceOwner.release(ws); });
 });
 
 /**
@@ -1217,6 +1224,11 @@ function handleClientMessage(ws, message, isBinary) {
     // Discard empty or partial audio samples (16-bit PCM requires even byte length)
     if (payload.length < 2) return;
     if (payload.length % 2 !== 0) payload = payload.subarray(0, payload.length - 1);
+
+    // A phone that reconnected with its mic on: Jarvis is heard there again.
+    if (clients.has(ws) && voiceOwner.heard(ws)) {
+      console.log(`[VOICE] Jarvis is now heard on ${ws.jarvisDevice || 'the device'} that is talking (it reconnected with its mic on)`);
+    }
 
     if (geminiLiveMode) {
       liveVoice().sendAudio(payload);
@@ -1249,6 +1261,7 @@ function handleClientMessage(ws, message, isBinary) {
         if (langs?.length) voiceLanguages = langs;
       }
       if (data.type === 'device_hello') {
+        ws.jarvisDevice = data.platform === 'ios' ? 'iphone' : data.platform === 'android' ? 'android' : null;
         phoneBridge.register(ws, { platform: data.platform, actions: data.actions });
       }
       if (data.type === 'watch_audio_diag') {
@@ -1344,7 +1357,7 @@ function handleClientMessage(ws, message, isBinary) {
         }
       }
       if (data.type === 'mic_toggle') {
-        if (data.active) voiceOwner = ws;
+        if (data.active) voiceOwner.take(ws);
         if (data.active) noSpeechRecognizerSaid = false;
         micActive = data.active;
         sttProxy.setMicActive(data.active);
@@ -1384,6 +1397,7 @@ const watchSessions = new Map();
 
 class WatchClient {
   constructor(res) {
+    this.jarvisDevice = 'watch';
     this.res = res;
     this.readyState = WebSocket.OPEN;
   }
@@ -1394,7 +1408,7 @@ class WatchClient {
   close() {
     this.readyState = WebSocket.CLOSED;
     clients.delete(this);
-    if (voiceOwner === this) voiceOwner = null;
+    voiceOwner.release(this);
   }
 }
 
